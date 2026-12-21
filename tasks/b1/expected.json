@@ -1,0 +1,19 @@
+{
+  "kind": "python",
+  "output_file": "buggy.py",
+  "function": "normalize_label",
+  "cases": [
+    {
+      "args": [
+        " Cedar "
+      ],
+      "expected": "cedar"
+    },
+    {
+      "args": [
+        null
+      ],
+      "expected": ""
+    }
+  ]
+}

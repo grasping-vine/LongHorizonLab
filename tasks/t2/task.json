@@ -1,0 +1,12 @@
+{
+  "id": "t2",
+  "category": "codefix",
+  "goal": "Read buggy.py, repair the Python function in place, and make every provided behavior case pass.",
+  "setup": "../_shared/setup_files.py",
+  "verifier": "../_shared/verify.py",
+  "max_steps": 8,
+  "split": "val",
+  "inputs": [
+    "buggy.py"
+  ]
+}

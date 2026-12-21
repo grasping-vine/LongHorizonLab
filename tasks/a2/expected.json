@@ -1,0 +1,14 @@
+{
+  "kind": "json",
+  "output_file": "output.json",
+  "expected": [
+    {
+      "id": 1,
+      "label": "one"
+    },
+    {
+      "id": 2,
+      "label": "two"
+    }
+  ]
+}

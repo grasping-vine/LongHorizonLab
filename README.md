@@ -30,3 +30,20 @@ SQLite 数据库包含 `working_memory` 和 `episodic_memory` 两张表。每轮
 检索先按任务类别过滤，再按 lesson 与任务目标的关键词重合度排序，使用 `--top-k` 控制条数。`--context-policy compact` 会从最早的交互历史开始删除，保留任务目标和检索到的 lesson。`--context-policy full` 保留完整历史，可用于复现预算失败。上下文 token 数是 UTF-8 字节数除以 4 的近似值，不代表特定模型 tokenizer 的精确计数。
 
 运行两次记忆对比时，使用相同预算、top_k 和 compact 策略。空记忆运行可加 `--no-memory`。要让一次真实失败生成 lesson 并在下一次运行中检索，使用同一个 `--memory-db` 路径，先以 `--context-policy full` 运行，再以 `--context-policy compact` 运行。每个 trace 保存 config、快照 ID、检索 lesson 和逐步 prompt 压缩统计。
+
+## 阶段 2：复盘、技能与迁移
+
+阶段 2 任务定义共 9 个：`a1`–`a3` 是文件处理，`b1`–`b2` 是代码修复，`c1`–`c2` 是本地文档聚合，`t1`–`t2` 是保持同类失败模式的迁移任务。每份 `task.json` 都包含 `split`。
+
+结构化复盘按 trace 中的工具顺序、解析错误、超时和 verifier 结果分类。Mock 复盘使用预置 lesson 并记录 `generated_by: mock`。真实模型复盘会把 trace 摘要发给模型，并将原始输出保存在 trace 的 `reflection_raw_output` 字段。
+
+得分为 1.0 且步数不超过阈值的短轨迹会写成 skill。检索按类别与关键词匹配，skill 的动作模板、前置条件、成功次数以及显式调用记录都会进入 trace。类别不匹配探针可通过 `harness.eval.batch --mode mismatch --tasks c1` 运行。
+
+OpenAI 兼容 Chat Completions 接口从 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL` 读取配置。API 返回 `usage.total_tokens` 时 trace 按该值累计，缺失时对请求和回复按 UTF-8 字节数除以 4 估算。真实模型示例命令如下：
+
+```bash
+python -m harness.eval.runner --task a1 --model real
+python -m harness.eval.runner --task b1 --model real
+```
+
+Mock 与真实模型结果按 `model_source` 分开记录。真实模型调用需要在运行环境设置上述变量。

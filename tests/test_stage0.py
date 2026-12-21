@@ -43,7 +43,7 @@ def test_a1_passes_and_trace_contains_reproducibility_metadata(tmp_path: Path) -
         "valid_array", "unique_ids", "sorted_ids", "retained_records"
     }
     for record in (result, trace, events[0]):
-        assert record["model_source"] == "mock/scripted-v1"
+        assert record["model_source"].startswith("mock/")
         assert record["config_version"] == 1
         assert record["memory_snapshot_id"].startswith("sha256-")
         assert record["top_k"] == 3
@@ -161,5 +161,5 @@ def test_a1_full_context_failure_creates_retrievable_lesson(tmp_path: Path) -> N
     assert len(trace["retrieved_lessons"]) == 1
     assert trace["retrieved_lessons"][0]["evidence_trace_id"] == full["trace_id"]
     assert trace["context_events"][1]["tokens_before"] > trace["context_events"][1]["tokens_after"]
-    assert "remove oldest" in trace["context_events"][1]["prompt"]
+    assert "Remove oldest history" in trace["context_events"][1]["prompt"]
     assert MemoryStore(database).working("a1") == []

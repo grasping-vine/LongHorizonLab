@@ -24,10 +24,24 @@ class MemoryStore:
                 "id TEXT PRIMARY KEY, task_id TEXT NOT NULL, category TEXT NOT NULL, "
                 "failure_mode TEXT NOT NULL, advice TEXT NOT NULL, "
                 "evidence_trace_id TEXT NOT NULL, confidence REAL NOT NULL, "
+                "generated_by TEXT NOT NULL DEFAULT 'mock', "
                 "version INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
-                "INSERT OR IGNORE INTO metadata(key, value) VALUES('schema_version', '1');"
+                "CREATE TABLE IF NOT EXISTS skills ("
+                "id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, "
+                "description TEXT NOT NULL, steps_template TEXT NOT NULL, "
+                "preconditions TEXT NOT NULL, success_count INTEGER NOT NULL, "
+                "keywords TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+                "INSERT OR IGNORE INTO metadata(key, value) VALUES('schema_version', '2');"
                 "INSERT OR IGNORE INTO metadata(key, value) VALUES('memory_version', '0');"
             )
+            columns = {row["name"] for row in connection.execute(
+                "PRAGMA table_info(episodic_memory)").fetchall()}
+            if "generated_by" not in columns:
+                connection.execute(
+                    "ALTER TABLE episodic_memory ADD COLUMN generated_by "
+                    "TEXT NOT NULL DEFAULT 'mock'")
+            connection.execute(
+                "UPDATE metadata SET value='2' WHERE key='schema_version'")
 
     def _connect(self) -> sqlite3.Connection:
         """Open a connection with foreign-key checks enabled."""
@@ -69,7 +83,7 @@ class MemoryStore:
 
     def add_lesson(self, category: str, failure_mode: str, advice: str,
                    evidence_trace_id: str, confidence: float = 1.0,
-                   task_id: str = "") -> Dict[str, Any]:
+                   task_id: str = "", generated_by: str = "mock") -> Dict[str, Any]:
         """Persist a lesson and advance the episodic memory version atomically."""
         if not 0 <= confidence <= 1:
             raise ValueError("Lesson confidence must be in [0, 1]")
@@ -81,9 +95,10 @@ class MemoryStore:
             version = current + 1
             connection.execute(
                 "INSERT INTO episodic_memory(id, task_id, category, failure_mode, advice, "
-                "evidence_trace_id, confidence, version) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                "evidence_trace_id, confidence, version, generated_by) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (lesson_id, task_id, category, failure_mode, advice,
-                 evidence_trace_id, confidence, version)
+                 evidence_trace_id, confidence, version, generated_by)
             )
             connection.execute(
                 "UPDATE metadata SET value=? WHERE key='memory_version'", (str(version),)
@@ -91,7 +106,70 @@ class MemoryStore:
         return {"lesson_id": lesson_id, "task_id": task_id, "category": category,
                 "failure_mode": failure_mode, "advice": advice,
                 "evidence_trace_id": evidence_trace_id, "confidence": confidence,
-                "version": version}
+                "version": version, "generated_by": generated_by}
+
+    def add_reflection(self, lesson: Dict[str, Any]) -> Dict[str, Any]:
+        """Persist a structured lesson while preserving its source provenance."""
+        if not 0 <= lesson["confidence"] <= 1:
+            raise ValueError("Lesson confidence must be in [0, 1]")
+        if lesson["generated_by"] not in {"mock", "model"}:
+            raise ValueError("generated_by must be mock or model")
+        return self.add_lesson(
+            category=lesson["category"], failure_mode=lesson["failure_mode"],
+            advice=lesson["advice"], evidence_trace_id=lesson["evidence_trace_id"],
+            confidence=lesson["confidence"], task_id=lesson.get("task_id", ""),
+            generated_by=lesson["generated_by"],
+        )
+
+    def add_skill(self, skill: Dict[str, Any], keywords: List[str]) -> Dict[str, Any]:
+        """Insert a skill or increment success_count for its existing identity."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM skills WHERE name=? AND category=?",
+                (skill["name"], skill["category"]),
+            ).fetchone()
+            if row:
+                skill_id = row["id"]
+                success_count = int(row["success_count"]) + 1
+                connection.execute(
+                    "UPDATE skills SET description=?, steps_template=?, preconditions=?, "
+                    "success_count=?, keywords=? WHERE id=?",
+                    (skill["description"],
+                     json.dumps(skill["steps_template"], ensure_ascii=False),
+                     skill["preconditions"], success_count,
+                     json.dumps(keywords, ensure_ascii=False), skill_id),
+                )
+            else:
+                skill_id = uuid4().hex
+                success_count = 1
+                connection.execute(
+                    "INSERT INTO skills(id, name, category, description, steps_template, "
+                    "preconditions, success_count, keywords) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                    (skill_id, skill["name"], skill["category"], skill["description"],
+                     json.dumps(skill["steps_template"], ensure_ascii=False),
+                     skill["preconditions"], success_count,
+                     json.dumps(keywords, ensure_ascii=False)),
+                )
+        return {**skill, "skill_id": skill_id, "success_count": success_count,
+                "keywords": keywords}
+
+    def skills(self, category: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return skill records with decoded action templates and keywords."""
+        with self._connect() as connection:
+            if category is None:
+                rows = connection.execute("SELECT * FROM skills ORDER BY rowid").fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM skills WHERE category=? ORDER BY rowid", (category,)
+                ).fetchall()
+        result = []
+        for row in rows:
+            skill = dict(row)
+            skill["skill_id"] = skill.pop("id")
+            skill["steps_template"] = json.loads(skill["steps_template"])
+            skill["keywords"] = json.loads(skill["keywords"])
+            result.append(skill)
+        return result
 
     def lessons(self, category: Optional[str] = None) -> List[Dict[str, Any]]:
         """List episodic lessons for snapshot export and inspection."""
@@ -118,7 +196,8 @@ class MemoryStore:
         destination = directory / "memory.sqlite3"
         with self._connect() as source, sqlite3.connect(str(destination)) as target:
             source.backup(target)
-        manifest = {"schema_version": 1, "memory_version": self.version(),
+        manifest = {"schema_version": 2, "memory_version": self.version(),
                     "lessons": self.lessons()}
+        manifest["skills"] = self.skills()
         (directory / "memory.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

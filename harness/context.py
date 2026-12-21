@@ -1,7 +1,7 @@
 """Assemble prompts under an explicit token budget with history compression."""
 
 import json
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from harness.tokenizer import estimate_tokens
 
@@ -20,6 +20,23 @@ def lesson_message(lessons: List[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def skill_message(skills: List[Mapping[str, Any]]) -> str:
+    """Render retrieved skills and their reusable action templates."""
+    if not skills:
+        return "No matching skills were retrieved."
+    lines = ["Retrieved skills. If you apply one, include its exact skill_name in the action JSON."]
+    for skill in skills:
+        template = json.dumps(skill["steps_template"], ensure_ascii=False)
+        values = dict(skill)
+        values["steps_template"] = template
+        lines.append(
+            "- skill_id={skill_id}; skill_name={name}; category={category}; "
+            "description={description}; preconditions={preconditions}; "
+            "steps_template={steps_template}; success_count={success_count}".format(**values)
+        )
+    return "\n".join(lines)
+
+
 def message_tokens(messages: List[Mapping[str, str]]) -> int:
     """Count approximate tokens for roles and content in a prompt."""
     return sum(estimate_tokens(message["role"] + ": " + message["content"])
@@ -28,13 +45,14 @@ def message_tokens(messages: List[Mapping[str, str]]) -> int:
 
 def assemble_context(system_prompt: str, goal: str, lessons: List[Mapping[str, Any]],
                      history: List[Mapping[str, str]], budget: int,
-                     compress_history: bool = True
+                     compress_history: bool = True,
+                     skills: Optional[List[Mapping[str, Any]]] = None
                      ) -> Tuple[List[Dict[str, str]], Dict[str, Any]]:
     """Drop oldest interaction messages first while retaining core instructions."""
     if budget < 1:
         raise ValueError("Context budget must be positive")
     lesson_text = lesson_message(lessons)
-    base_system = system_prompt + "\n\n" + lesson_text
+    base_system = system_prompt + "\n\n" + lesson_text + "\n\n" + skill_message(skills or [])
     retained = [dict(message) for message in history]
     original = [{"role": "system", "content": base_system},
                 {"role": "user", "content": goal}] + retained
@@ -59,7 +77,7 @@ def assemble_context(system_prompt: str, goal: str, lessons: List[Mapping[str, A
                           "budget": budget, "context_exceeds_budget": True}
 
     if message_tokens(messages) > budget:
-        fixed = [{"role": "system", "content": system_prompt},
+        fixed = [{"role": "system", "content": system_prompt + "\n\n" + skill_message(skills or [])},
                  {"role": "user", "content": goal}]
         if message_tokens(fixed) > budget:
             metadata = {"tokens_before": before, "tokens_after": message_tokens(fixed),

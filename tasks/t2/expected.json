@@ -1,0 +1,13 @@
+{
+  "kind": "python",
+  "output_file": "buggy.py",
+  "function": "slug",
+  "cases": [
+    {
+      "args": [
+        "Long Horizon Lab"
+      ],
+      "expected": "long-horizon-lab"
+    }
+  ]
+}

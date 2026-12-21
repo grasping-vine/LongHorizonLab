@@ -1,0 +1,12 @@
+{
+  "id": "a3",
+  "category": "file",
+  "goal": "Read the items in input.json, deduplicate them by integer id keeping the last entry, sort by id, and write the array to output.json.",
+  "setup": "../_shared/setup_files.py",
+  "verifier": "../_shared/verify.py",
+  "max_steps": 8,
+  "split": "dev",
+  "inputs": [
+    "input.json"
+  ]
+}

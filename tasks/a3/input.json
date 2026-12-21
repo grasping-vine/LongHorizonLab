@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "id": 5,
+      "label": "five"
+    },
+    {
+      "id": 4,
+      "label": "four-old"
+    },
+    {
+      "id": 4,
+      "label": "four"
+    }
+  ]
+}

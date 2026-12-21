@@ -1,0 +1,13 @@
+{
+  "id": "c1",
+  "category": "research",
+  "goal": "Read doc_a.txt and doc_b.txt, combine the launch date and budget into answer.json with keys launch_date and budget_million.",
+  "setup": "../_shared/setup_files.py",
+  "verifier": "../_shared/verify.py",
+  "max_steps": 8,
+  "split": "dev",
+  "inputs": [
+    "doc_a.txt",
+    "doc_b.txt"
+  ]
+}

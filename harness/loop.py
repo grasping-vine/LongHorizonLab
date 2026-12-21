@@ -9,6 +9,7 @@ from harness.llm.base import LLM
 from harness.logging.trace import TraceWriter
 from harness.context import assemble_context, render_prompt
 from harness.memory.retrieval import retrieve
+from harness.memory.skills import retrieve_skills
 from harness.memory.store import MemoryStore
 from harness.models import RunConfig, Step, Task, Trace
 from harness.tokenizer import estimate_tokens
@@ -19,7 +20,8 @@ from harness.tools.python import execute_python
 SYSTEM_PROMPT = (
     'Return one JSON object with "action" and "arguments". '
     'Available actions are read_file(path), write_file(path, content), '
-    'python(code), and finish(message). Tool paths are relative to the task directory. '
+    'python(code), and finish(message). Include skill_name only when applying a retrieved skill. '
+    'Tool paths are relative to the task directory. '
     'After completing the goal, call finish. The verifier assigns the final score.'
 )
 
@@ -77,12 +79,15 @@ def run_loop(task: Task, model: LLM, workspace: Path, config: RunConfig,
     """Run with retrieved episodic context and bounded interaction history."""
     history: List[Mapping[str, str]] = []
     lessons = retrieve(memory, task.category, task.goal, config.top_k)
+    skills = (retrieve_skills(memory, task.category, task.goal, config.top_k)
+              if config.skills_enabled else [])
     trace.retrieved_lessons = lessons
+    trace.retrieved_skills = skills
     writer.event("loop_started", config=asdict(config))
     for index in range(1, task.max_steps + 1):
         messages, context_info = assemble_context(
             SYSTEM_PROMPT, task.goal, lessons, history, config.budget.context_tokens,
-            compress_history=config.context_policy == "compact")
+            compress_history=config.context_policy == "compact", skills=skills)
         prompt_text = render_prompt(messages)
         trace.prompt_messages = [dict(message) for message in messages]
         trace.context_events.append({"step": index, "prompt": prompt_text,
@@ -105,9 +110,34 @@ def run_loop(task: Task, model: LLM, workspace: Path, config: RunConfig,
             trace.status, trace.failure_mode = "failed", "model_error"
             writer.event("model_error", error=type(exc).__name__ + ": " + str(exc))
             break
-        tokens = input_tokens + estimate_tokens(response)
+        usage = getattr(model, "last_usage", None)
+        if isinstance(usage, dict):
+            trace.api_usage.append({"call_type": "action", **usage})
+        api_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+        if isinstance(api_tokens, int) and api_tokens >= 0:
+            tokens = api_tokens
+            trace.token_accounting = (
+                "api_total_tokens" if not trace.token_used
+                or trace.token_accounting == "api_total_tokens"
+                else "mixed_api_and_estimated"
+            )
+        else:
+            tokens = input_tokens + estimate_tokens(response)
+            if trace.api_usage:
+                trace.token_accounting = "mixed_api_and_estimated"
         trace.token_used += tokens
         action, parse_error = parse_action(response)
+        if action and isinstance(action.get("skill_name"), str):
+            matched = next((skill for skill in skills
+                            if skill["name"] == action["skill_name"]), None)
+            if matched:
+                if not any(call["skill_id"] == matched["skill_id"]
+                           for call in trace.skill_calls):
+                    call = {"skill_id": matched["skill_id"],
+                            "skill_name": matched["name"], "step": index,
+                            "activation": "model_declared"}
+                    trace.skill_calls.append(call)
+                    writer.event("skill_called", **call)
         if trace.token_used > config.budget.run_tokens:
             observation = {"ok": False, "error": "Token budget exhausted before action"}
             trace.status, trace.failure_mode = "failed", "token_budget_exceeded"

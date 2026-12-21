@@ -1,0 +1,8 @@
+{
+  "kind": "json",
+  "output_file": "answer.json",
+  "expected": {
+    "launch_date": "2026-05-14",
+    "budget_million": 12
+  }
+}

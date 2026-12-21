@@ -1,0 +1,12 @@
+{
+  "id": "a2",
+  "category": "file",
+  "goal": "Read input.json, keep the last record for each integer id, sort records by id, and write output.json.",
+  "setup": "../_shared/setup_files.py",
+  "verifier": "../_shared/verify.py",
+  "max_steps": 8,
+  "split": "dev",
+  "inputs": [
+    "input.json"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "kind": "python",
+  "output_file": "buggy.py",
+  "function": "clamp",
+  "cases": [
+    {
+      "args": [
+        8,
+        0,
+        5
+      ],
+      "expected": 5
+    },
+    {
+      "args": [
+        -2,
+        0,
+        5
+      ],
+      "expected": 0
+    },
+    {
+      "args": [
+        3,
+        0,
+        5
+      ],
+      "expected": 3
+    }
+  ]
+}
