@@ -30,7 +30,7 @@ while compress_history and message_tokens(messages) > budget and retained:
 完整运行命令如下。
 
 ```bash
-.venv/bin/python -m pytest
+.venv/bin/pytest
 .venv/bin/python -m harness.eval.runner --task a1 --model mock --no-memory --context-policy compact --context-budget 220
 .venv/bin/python -m harness.eval.runner --task a1 --model mock --context-policy full --context-budget 220 --memory-db runs/stage1-memory.sqlite3
 .venv/bin/python -m harness.eval.runner --task a1 --model mock --context-policy compact --context-budget 220 --memory-db runs/stage1-memory.sqlite3
@@ -38,7 +38,7 @@ while compress_history and message_tokens(messages) > budget and retained:
 
 ## 运行结果
 
-pytest 输出 `11 passed in 0.69s`，来源命令 `.venv/bin/python -m pytest`。
+pytest 输出 `11 passed in 0.68s`，来源命令 `.venv/bin/pytest`。
 
 无记忆 compact 运行得分为 1.0，模型来源为 `mock/scripted-v1`，trace 路径为 `runs/4fa60b918bfd4632986bb4037273b14c.json`。来源命令 `.venv/bin/python -m harness.eval.runner --task a1 --model mock --no-memory --context-policy compact --context-budget 220`。
 

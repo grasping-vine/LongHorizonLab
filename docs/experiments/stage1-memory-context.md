@@ -34,4 +34,4 @@ full-history trace 在第 2 步超过预算，事件字段为 `tokens_before=224
 
 增加同类别迁移任务和不同类别负例，检查 lesson 检索是否准确。接入真实模型后重复相同快照、预算和任务设置，并单独记录真实模型结果。
 
-测试命令 `.venv/bin/python -m pytest` 输出 `11 passed in 0.69s`。这次运行只验证本地测试，不生成任务 trace。
+测试命令 `.venv/bin/pytest` 输出 `11 passed in 0.68s`。这次运行只验证本地测试，不生成任务 trace。
