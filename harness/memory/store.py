@@ -1,0 +1,124 @@
+"""Transactional SQLite storage for task-local and durable memories."""
+
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any, Dict, List, Optional
+from uuid import uuid4
+
+
+class MemoryStore:
+    """Store working records and episodic lessons in a versioned database."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.executescript(
+                "CREATE TABLE IF NOT EXISTS metadata ("
+                "key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                "CREATE TABLE IF NOT EXISTS working_memory ("
+                "id TEXT PRIMARY KEY, task_id TEXT NOT NULL, category TEXT NOT NULL, "
+                "content TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+                "CREATE TABLE IF NOT EXISTS episodic_memory ("
+                "id TEXT PRIMARY KEY, task_id TEXT NOT NULL, category TEXT NOT NULL, "
+                "failure_mode TEXT NOT NULL, advice TEXT NOT NULL, "
+                "evidence_trace_id TEXT NOT NULL, confidence REAL NOT NULL, "
+                "version INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+                "INSERT OR IGNORE INTO metadata(key, value) VALUES('schema_version', '1');"
+                "INSERT OR IGNORE INTO metadata(key, value) VALUES('memory_version', '0');"
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        """Open a connection with foreign-key checks enabled."""
+        connection = sqlite3.connect(str(self.path), timeout=10.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    def version(self) -> int:
+        """Return the current persistent memory version."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT value FROM metadata WHERE key='memory_version'"
+            ).fetchone()
+        return int(row["value"])
+
+    def add_working(self, task_id: str, category: str, content: str) -> str:
+        """Append a current-task item without changing episodic memory version."""
+        item_id = uuid4().hex
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO working_memory(id, task_id, category, content) "
+                "VALUES(?, ?, ?, ?)", (item_id, task_id, category, content)
+            )
+        return item_id
+
+    def working(self, task_id: str) -> List[Dict[str, Any]]:
+        """Return working items in insertion order."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM working_memory WHERE task_id=? ORDER BY rowid", (task_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_working(self, task_id: str) -> None:
+        """Discard working memory after a task has been archived."""
+        with self._connect() as connection:
+            connection.execute("DELETE FROM working_memory WHERE task_id=?", (task_id,))
+
+    def add_lesson(self, category: str, failure_mode: str, advice: str,
+                   evidence_trace_id: str, confidence: float = 1.0,
+                   task_id: str = "") -> Dict[str, Any]:
+        """Persist a lesson and advance the episodic memory version atomically."""
+        if not 0 <= confidence <= 1:
+            raise ValueError("Lesson confidence must be in [0, 1]")
+        lesson_id = uuid4().hex
+        with self._connect() as connection:
+            current = int(connection.execute(
+                "SELECT value FROM metadata WHERE key='memory_version'"
+            ).fetchone()["value"])
+            version = current + 1
+            connection.execute(
+                "INSERT INTO episodic_memory(id, task_id, category, failure_mode, advice, "
+                "evidence_trace_id, confidence, version) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (lesson_id, task_id, category, failure_mode, advice,
+                 evidence_trace_id, confidence, version)
+            )
+            connection.execute(
+                "UPDATE metadata SET value=? WHERE key='memory_version'", (str(version),)
+            )
+        return {"lesson_id": lesson_id, "task_id": task_id, "category": category,
+                "failure_mode": failure_mode, "advice": advice,
+                "evidence_trace_id": evidence_trace_id, "confidence": confidence,
+                "version": version}
+
+    def lessons(self, category: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List episodic lessons for snapshot export and inspection."""
+        with self._connect() as connection:
+            if category is None:
+                rows = connection.execute(
+                    "SELECT * FROM episodic_memory ORDER BY version"
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM episodic_memory WHERE category=? ORDER BY version",
+                    (category,)
+                ).fetchall()
+        result = []
+        for row in rows:
+            lesson = dict(row)
+            lesson["lesson_id"] = lesson.pop("id")
+            result.append(lesson)
+        return result
+
+    def export_snapshot(self, directory: Path) -> None:
+        """Export a deterministic SQLite backup and readable lesson manifest."""
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / "memory.sqlite3"
+        with self._connect() as source, sqlite3.connect(str(destination)) as target:
+            source.backup(target)
+        manifest = {"schema_version": 1, "memory_version": self.version(),
+                    "lessons": self.lessons()}
+        (directory / "memory.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

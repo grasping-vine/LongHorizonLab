@@ -1,0 +1,8 @@
+{
+  "id": "a1",
+  "category": "file",
+  "goal": "Read input.json, deduplicate records by integer id keeping the last occurrence, sort ascending by id, and write the resulting JSON array to output.json. Preserve all fields of the retained records.",
+  "setup": "setup.py",
+  "verifier": "verifier.py",
+  "max_steps": 6
+}
