@@ -7,7 +7,7 @@ from typing import Any, Dict, Mapping
 from harness.llm.base import LLM
 from harness.memory.store import MemoryStore
 from harness.models import Task, Trace
-from harness.tokenizer import estimate_tokens
+from harness.tokenizer import count_messages, count_text
 
 
 FAILURE_MODES = {
@@ -127,17 +127,20 @@ def reflect_task(task: Task, trace: Trace, store: MemoryStore,
         total = usage.get("total_tokens") if isinstance(usage, dict) else None
         if isinstance(total, int) and total >= 0:
             trace.token_used += total
-            if trace.token_accounting == "estimated_utf8_bytes_div_4":
+            if trace.token_accounting in {"local", "utf8_div4", "tiktoken"}:
                 trace.token_accounting = "api_total_tokens"
             elif trace.token_accounting != "api_total_tokens":
                 trace.token_accounting = "mixed_api_and_estimated"
         else:
-            trace.token_used += sum(estimate_tokens(message["content"])
-                                    for message in messages) + estimate_tokens(raw)
+            prompt_tokens, counter = count_messages(messages, getattr(model, "model", None))
+            output_tokens, _ = count_text(raw, getattr(model, "model", None))
+            trace.token_counter = counter
+            trace.token_used += prompt_tokens + output_tokens
             trace.token_accounting = (
-                "estimated_utf8_bytes_div_4" if not trace.api_usage
+                counter if not trace.api_usage
                 else "mixed_api_and_estimated"
             )
-    persisted = store.add_reflection(lesson)
+    persisted = store.add_reflection({**lesson, "scope": trace.scope})
+    trace.redaction_count = persisted["redaction_count"]
     trace.reflection = persisted
     return persisted

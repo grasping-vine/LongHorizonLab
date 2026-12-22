@@ -114,7 +114,10 @@ class Trace:
     api_usage: List[Dict[str, Any]] = field(default_factory=list)
     score: float = 0.0
     token_used: int = 0
-    token_accounting: str = "estimated_utf8_bytes_div_4"
+    token_accounting: str = "local"
+    token_counter: str = "utf8_div4"
+    scope: str = "default"
+    redaction_count: int = 0
     verification: Optional[VerificationResult] = None
 
 

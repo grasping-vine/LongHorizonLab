@@ -12,7 +12,7 @@ from harness.memory.retrieval import retrieve
 from harness.memory.skills import retrieve_skills
 from harness.memory.store import MemoryStore
 from harness.models import RunConfig, Step, Task, Trace
-from harness.tokenizer import estimate_tokens
+from harness.tokenizer import count_text
 from harness.tools.files import read_file, write_file
 from harness.tools.python import execute_python
 
@@ -78,7 +78,7 @@ def run_loop(task: Task, model: LLM, workspace: Path, config: RunConfig,
              trace: Trace, writer: TraceWriter, memory: MemoryStore) -> Trace:
     """Run with retrieved episodic context and bounded interaction history."""
     history: List[Mapping[str, str]] = []
-    lessons = retrieve(memory, task.category, task.goal, config.top_k)
+    lessons = retrieve(memory, task.category, task.goal, config.top_k, trace.scope)
     skills = (retrieve_skills(memory, task.category, task.goal, config.top_k)
               if config.skills_enabled else [])
     trace.retrieved_lessons = lessons
@@ -87,9 +87,11 @@ def run_loop(task: Task, model: LLM, workspace: Path, config: RunConfig,
     for index in range(1, task.max_steps + 1):
         messages, context_info = assemble_context(
             SYSTEM_PROMPT, task.goal, lessons, history, config.budget.context_tokens,
-            compress_history=config.context_policy == "compact", skills=skills)
+            compress_history=config.context_policy == "compact", skills=skills,
+            model=getattr(model, "model", None))
         prompt_text = render_prompt(messages)
         trace.prompt_messages = [dict(message) for message in messages]
+        trace.token_counter = context_info["token_counter"]
         trace.context_events.append({"step": index, "prompt": prompt_text,
                                      **context_info})
         writer.event("context_assembled", step=index, prompt=prompt_text, **context_info)
@@ -122,7 +124,10 @@ def run_loop(task: Task, model: LLM, workspace: Path, config: RunConfig,
                 else "mixed_api_and_estimated"
             )
         else:
-            tokens = input_tokens + estimate_tokens(response)
+            response_tokens, response_counter = count_text(response, getattr(model, "model", None))
+            trace.token_counter = response_counter
+            tokens = input_tokens + response_tokens
+            trace.token_accounting = response_counter
             if trace.api_usage:
                 trace.token_accounting = "mixed_api_and_estimated"
         trace.token_used += tokens

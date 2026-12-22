@@ -12,13 +12,13 @@ def keywords(text: str) -> set:
 
 
 def retrieve(store: MemoryStore, category: str, query: str,
-             top_k: int) -> List[Dict[str, Any]]:
+             top_k: int, scope: str = "default") -> List[Dict[str, Any]]:
     """Filter by exact category, rank by keyword overlap, then recency."""
     if top_k < 0:
         raise ValueError("top_k cannot be negative")
     query_words = keywords(query)
     ranked = []
-    for lesson in store.lessons(category):
+    for lesson in store.lessons(category, scope):
         text = " ".join((lesson["failure_mode"], lesson["advice"]))
         overlap = len(query_words.intersection(keywords(text)))
         if overlap > 0:

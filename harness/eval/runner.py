@@ -61,7 +61,7 @@ def run_task(task_id: str = "a1", model: Optional[LLM] = None,
              tasks_dir: Optional[Path] = None,
              memory_snapshot: Optional[Path] = None,
              memory_database: Optional[Path] = None,
-             retrieval_probe: Optional[str] = None) -> Dict[str, Any]:
+             retrieval_probe: Optional[str] = None, scope: str = "default") -> Dict[str, Any]:
     """Execute setup, tool loop, verification, reflection, and skill extraction."""
     config = config or RunConfig()
     model = model or MockLLM(task_id)
@@ -98,6 +98,7 @@ def run_task(task_id: str = "a1", model: Optional[LLM] = None,
     trace = Trace(uuid4().hex, task.id, model.model_source, config.version,
                   "", config.top_k, asdict(config.budget), asdict(config))
     trace.retrieval_probe = retrieval_probe
+    trace.scope = scope
     writer = TraceWriter(output_dir or ROOT / "runs", trace)
     try:
         with isolated_memory(snapshot_directory) as (memory_id, memory_copy):

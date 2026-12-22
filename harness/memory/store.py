@@ -1,6 +1,7 @@
 """Transactional SQLite storage for task-local and durable memories."""
 
 import json
+import re
 from pathlib import Path
 import sqlite3
 from typing import Any, Dict, List, Optional
@@ -25,6 +26,7 @@ class MemoryStore:
                 "failure_mode TEXT NOT NULL, advice TEXT NOT NULL, "
                 "evidence_trace_id TEXT NOT NULL, confidence REAL NOT NULL, "
                 "generated_by TEXT NOT NULL DEFAULT 'mock', "
+                "scope TEXT NOT NULL DEFAULT 'default', "
                 "version INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
                 "CREATE TABLE IF NOT EXISTS skills ("
                 "id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, "
@@ -40,8 +42,10 @@ class MemoryStore:
                 connection.execute(
                     "ALTER TABLE episodic_memory ADD COLUMN generated_by "
                     "TEXT NOT NULL DEFAULT 'mock'")
+            if "scope" not in columns:
+                connection.execute("ALTER TABLE episodic_memory ADD COLUMN scope TEXT NOT NULL DEFAULT 'default'")
             connection.execute(
-                "UPDATE metadata SET value='2' WHERE key='schema_version'")
+                "UPDATE metadata SET value='3' WHERE key='schema_version'")
 
     def _connect(self) -> sqlite3.Connection:
         """Open a connection with foreign-key checks enabled."""
@@ -83,7 +87,8 @@ class MemoryStore:
 
     def add_lesson(self, category: str, failure_mode: str, advice: str,
                    evidence_trace_id: str, confidence: float = 1.0,
-                   task_id: str = "", generated_by: str = "mock") -> Dict[str, Any]:
+                   task_id: str = "", generated_by: str = "mock",
+                   scope: str = "default") -> Dict[str, Any]:
         """Persist a lesson and advance the episodic memory version atomically."""
         if not 0 <= confidence <= 1:
             raise ValueError("Lesson confidence must be in [0, 1]")
@@ -95,10 +100,10 @@ class MemoryStore:
             version = current + 1
             connection.execute(
                 "INSERT INTO episodic_memory(id, task_id, category, failure_mode, advice, "
-                "evidence_trace_id, confidence, version, generated_by) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "evidence_trace_id, confidence, version, generated_by, scope) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (lesson_id, task_id, category, failure_mode, advice,
-                 evidence_trace_id, confidence, version, generated_by)
+                 evidence_trace_id, confidence, version, generated_by, scope)
             )
             connection.execute(
                 "UPDATE metadata SET value=? WHERE key='memory_version'", (str(version),)
@@ -106,7 +111,7 @@ class MemoryStore:
         return {"lesson_id": lesson_id, "task_id": task_id, "category": category,
                 "failure_mode": failure_mode, "advice": advice,
                 "evidence_trace_id": evidence_trace_id, "confidence": confidence,
-                "version": version, "generated_by": generated_by}
+                "version": version, "generated_by": generated_by, "scope": scope}
 
     def add_reflection(self, lesson: Dict[str, Any]) -> Dict[str, Any]:
         """Persist a structured lesson while preserving its source provenance."""
@@ -114,12 +119,29 @@ class MemoryStore:
             raise ValueError("Lesson confidence must be in [0, 1]")
         if lesson["generated_by"] not in {"mock", "model"}:
             raise ValueError("generated_by must be mock or model")
-        return self.add_lesson(
-            category=lesson["category"], failure_mode=lesson["failure_mode"],
-            advice=lesson["advice"], evidence_trace_id=lesson["evidence_trace_id"],
-            confidence=lesson["confidence"], task_id=lesson.get("task_id", ""),
-            generated_by=lesson["generated_by"],
+        clean = dict(lesson)
+        patterns = [
+            re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{8,}\b"),
+            re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"),
+            re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+            re.compile(r"(?<![\w])(?:/Users/[^\s,;]+|/home/[^\s,;]+|/root/[^\s,;]+|~/\.?(?:ssh|aws)/[^\s,;]+|[A-Za-z]:\\Users\\[^\s,;]+)"),
+        ]
+        count = 0
+        for field in ("category", "failure_mode", "advice"):
+            value = clean.get(field)
+            if isinstance(value, str):
+                for pattern in patterns:
+                    value, replacements = pattern.subn("[REDACTED]", value)
+                    count += replacements
+                clean[field] = value
+        persisted = self.add_lesson(
+            category=clean["category"], failure_mode=clean["failure_mode"],
+            advice=clean["advice"], evidence_trace_id=clean["evidence_trace_id"],
+            confidence=clean["confidence"], task_id=clean.get("task_id", ""),
+            generated_by=clean["generated_by"], scope=clean.get("scope", "default"),
         )
+        persisted["redaction_count"] = count
+        return persisted
 
     def add_skill(self, skill: Dict[str, Any], keywords: List[str]) -> Dict[str, Any]:
         """Insert a skill or increment success_count for its existing identity."""
@@ -171,17 +193,23 @@ class MemoryStore:
             result.append(skill)
         return result
 
-    def lessons(self, category: Optional[str] = None) -> List[Dict[str, Any]]:
+    def lessons(self, category: Optional[str] = None, scope: Optional[str] = "default") -> List[Dict[str, Any]]:
         """List episodic lessons for snapshot export and inspection."""
         with self._connect() as connection:
-            if category is None:
+            if scope is None and category is None:
+                rows = connection.execute("SELECT * FROM episodic_memory ORDER BY version").fetchall()
+            elif scope is None:
                 rows = connection.execute(
-                    "SELECT * FROM episodic_memory ORDER BY version"
+                    "SELECT * FROM episodic_memory WHERE category=? ORDER BY version", (category,)
+                ).fetchall()
+            elif category is None:
+                rows = connection.execute(
+                    "SELECT * FROM episodic_memory WHERE scope=? ORDER BY version", (scope,)
                 ).fetchall()
             else:
                 rows = connection.execute(
-                    "SELECT * FROM episodic_memory WHERE category=? ORDER BY version",
-                    (category,)
+                    "SELECT * FROM episodic_memory WHERE category=? AND scope=? ORDER BY version",
+                    (category, scope)
                 ).fetchall()
         result = []
         for row in rows:
@@ -196,8 +224,8 @@ class MemoryStore:
         destination = directory / "memory.sqlite3"
         with self._connect() as source, sqlite3.connect(str(destination)) as target:
             source.backup(target)
-        manifest = {"schema_version": 2, "memory_version": self.version(),
-                    "lessons": self.lessons()}
+        manifest = {"schema_version": 3, "memory_version": self.version(),
+                    "lessons": self.lessons(scope=None)}
         manifest["skills"] = self.skills()
         (directory / "memory.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

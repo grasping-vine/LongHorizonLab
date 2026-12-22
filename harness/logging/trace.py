@@ -27,6 +27,8 @@ class TraceWriter:
                   "config_version": self.trace.config_version,
                   "memory_snapshot_id": self.trace.memory_snapshot_id,
                   "top_k": self.trace.top_k, "budget": self.trace.budget,
+                  "scope": self.trace.scope, "redaction_count": self.trace.redaction_count,
+                  "token_counter": self.trace.token_counter,
                   **payload}
         with self.events_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")

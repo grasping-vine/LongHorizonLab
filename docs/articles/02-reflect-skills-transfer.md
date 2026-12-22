@@ -118,3 +118,39 @@ a1 加入并调用 skill 后得分没有上升，仍为 `1.0`，steps 仍为 `3`
 ## 下一步
 
 配置 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_MODEL` 后运行 `python -m harness.eval.real_pair`。检查 trace 中的 `api_usage`、`reflection_raw_output`、lesson 与 skill 调用记录，再补充真实模型对照结果。
+
+
+## 阶段 2.1 评审反馈修补记录
+
+### 问题
+
+外部评审指出，逐消息压缩会拆开 assistant 工具调用与 tool 结果；token 统计仍使用 UTF-8/4；episodic lesson 没有 scope 且写回前未脱敏。
+
+### 设计
+
+本次只实现上述三个边界修补。上下文历史按完整 assistant `tool_calls` 和匹配 `tool_call_id` 的 tool 消息组裁剪，目标与检索记忆保持在固定消息中。tiktoken 按模型名计数，真实模型有 `usage.total_tokens` 时优先采用 API 值；编码表不可用才回退 UTF-8/4，并在 trace 标记来源。SQLite 增加 `scope`，默认值为 `default`，检索 SQL 同时按 scope 过滤。lesson 的 category、failure_mode、advice 在写库前过滤 `sk-` key、Bearer token、邮箱及明显用户目录路径，trace 保存替换数量。
+
+放弃了为 scope 建立角色/ACL/授权策略，因为评审要求是最小隔离字段与查询过滤；本轮也没有引入独立 tokenizer 服务。
+
+### 代码/命令
+
+代码变更涉及 `harness/context.py`、`harness/tokenizer.py`、`harness/memory/store.py`、`harness/memory/retrieval.py`、`harness/loop.py`、`harness/reflect.py`、`harness/models.py` 和 `harness/eval/runner.py`。测试命令：`.venv/bin/pytest -q`。阶段 2.1 dev batch、t1/t2 对照报告分别为 `runs/stage21-20261222-final-round1.json`、`runs/stage21-20261222-final-round2.json`、`runs/stage21-20261222-final-transfer-base.json` 和 `runs/stage21-20261222-final-transfer-memory.json`；trace 在 `runs/stage21-20261222/`。
+
+### 运行结果
+
+本轮 pytest 输出为 `24 passed in 1.31s`。以下数值均为 Mock `mock/scripted-v2`；没有真实模型调用。dev baseline 均分 `0.8095238095238095`、平均步数 `3.0`、平均 token `695.8571428571429`；带 memory/skill 均分 `1.0`、平均步数 `3.2857142857142856`、平均 token `2276.0`。来源分别为命令 `harness.eval.batch --mode baseline --split dev ...` 与 `--mode memory --split dev ...`，trace 见 `runs/stage21-20261222/` 中对应 JSON。
+
+| 迁移任务 | baseline 得分 | memory 得分 | baseline trace | memory trace |
+|---|---:|---:|---|---|
+| t1 | 0.0 | 1.0 | `runs/stage21-20261222/d2f50dc8673f415986582db2dacad20c.json` | `runs/stage21-20261222/64ed134b687144708d706098f2074cb5.json` |
+| t2 | 0.6666666666666666 | 1.0 | `runs/stage21-20261222/d39e9f8c6eb046f789f0203ee0786e5a.json` | `runs/stage21-20261222/481afcc0408349fb876d159484bfdd0f.json` |
+
+迁移 trace 记录了 category 匹配 lesson 与 skill 的检索/调用。压缩证据 fixture `runs/stage21-20261222/context-pair-compaction-trace.json` 记录 `tokens_before=401`、`tokens_after=26`、`history_messages_dropped=10`、`tool_history_valid=true`；该文件由 `assemble_context` 对五轮 tool_call/tool_result 测试输入实际生成，压缩后只保留目标/固定指令，未留下孤立消息。scope 过滤 trace `runs/stage21-20261222/3972dbd2f1d54d65a9941151d8477774.json` 的 `scope=default`、`retrieved_lessons=[]`；其输入库存在 team-a lesson。脱敏命中 trace `runs/stage21-20261222/0dcd0b953d7c4777b2fca2a065b542c5.json` 记录 `redaction_count=4`，写回 advice 中四类敏感串均为 `[REDACTED]`。dev trace `runs/stage21-20261222/61554ac2f5424119a4a5ebdb8b98781a.json` 记录 `token_counter=tiktoken`、`scope=default`、`redaction_count=0`；该常规 Mock lesson 没有敏感命中。
+
+### 反思
+
+本次 dev Mock 得分未低于阶段 2 报告中的 baseline/memory 得分；但 token 计数口径从 UTF-8/4 改为 tiktoken，token 数不能据此作前后效率结论。迁移 Mock 得分两项均为 1.0，且 trace 中记录 lesson/skill 命中；这只能说明脚本化 Mock 路径执行了检索与调用，不能证明真实模型会采用经验。阶段 1 SQLite 数据因 additive migration 继续使用 `default` scope；阶段 1 已落盘 token 数仍是旧估算口径，不会回填或换算。真实模型表现及敏感数据实际应用形态：[待用户确认]。
+
+### 下一步
+
+配置真实模型凭据后，重新运行 a1、b1 并检查 API usage、token_counter、lesson 写回脱敏结果及迁移 trace；再由用户确认 scope 的实际命名边界。
